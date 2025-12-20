@@ -1,0 +1,437 @@
+name: Minecraft Server Runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_name:
+        description: 'اسم السيرفر على Mega'
+        required: true
+        default: 'forge-1.20.1'
+        type: choice
+        options:
+          - forge-1.20.1
+          - fabric-1.16.5
+          - vanilla-1.19.4
+          - Custom (Type Below)
+      
+      custom_server_name:
+        description: 'اسم السيرفر المخصص (لو اخترت Custom)'
+        required: false
+        default: ''
+        type: string
+
+jobs:
+  run-minecraft-server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360  # 6 ساعات
+    
+    steps:
+      - name: Set up Java 17
+        uses: actions/setup-java@v3
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      
+      - name: Install Dependencies
+        run: |
+          echo "📦 تثبيت الأدوات..."
+          sudo apt-get update
+          sudo apt-get install -y wget curl screen
+          echo "✅ تم تثبيت الأدوات"
+      
+      - name: Install rclone
+        run: |
+          echo "📦 تثبيت rclone..."
+          curl https://rclone.org/install.sh | sudo bash
+          echo "✅ تم تثبيت rclone"
+      
+      - name: Configure rclone for Mega
+        env:
+          MEGA_EMAIL: ${{ secrets.MEGA_EMAIL }}
+          MEGA_PASSWORD: ${{ secrets.MEGA_PASSWORD }}
+        run: |
+          echo "🔐 إعداد rclone لـ Mega..."
+          mkdir -p ~/.config/rclone
+          cat > ~/.config/rclone/rclone.conf << EOF
+          [mega]
+          type = mega
+          user = $MEGA_EMAIL
+          pass = $(rclone obscure "$MEGA_PASSWORD")
+          EOF
+          echo "✅ تم إعداد rclone"
+      
+      - name: Download Server from Mega
+        continue-on-error: true
+        env:
+          INPUT_SERVER_NAME: ${{ github.event.inputs.server_name }}
+          INPUT_CUSTOM_NAME: ${{ github.event.inputs.custom_server_name }}
+        run: |
+          # تحديد اسم السيرفر
+          if [ "$INPUT_SERVER_NAME" == "Custom (Type Below)" ]; then
+            SERVER_NAME="$INPUT_CUSTOM_NAME"
+          else
+            SERVER_NAME="$INPUT_SERVER_NAME"
+          fi
+          
+          # التأكد من عدم فراغ الاسم
+          if [ -z "$SERVER_NAME" ]; then
+            echo "❌ خطأ: لم يتم تحديد اسم السيرفر!"
+            exit 1
+          fi
+          
+          # حفظ الاسم في ENV للخطوات القادمة
+          echo "SERVER_NAME=$SERVER_NAME" >> $GITHUB_ENV
+          
+          echo "☁️ تحميل السيرفر من Mega..."
+          echo "📂 السيرفر: $SERVER_NAME"
+          
+          mkdir -p server
+          
+          # تحميل المجلد من Mega
+          if rclone lsd "mega:minecraft-servers/$SERVER_NAME" 2>/dev/null; then
+            echo "✅ تم العثور على السيرفر، جاري التحميل..."
+            rclone sync "mega:minecraft-servers/$SERVER_NAME" ./server --progress
+            echo "✅ تم تحميل السيرفر بنجاح"
+          else
+            echo "ℹ️ السيرفر غير موجود على Mega"
+            echo "📝 سيتم إنشاء سيرفر جديد"
+          fi
+      
+      - name: ⚙️ Parse Configuration (Magic Names)
+        id: parse_config
+        run: |
+          # 1. Initialize Options (Defaults)
+          USE_NGROK="false"
+          USE_CLOUDFLARE="false"
+          USE_PLAYIT="false"
+          INTERVAL=900
+          
+          echo "🔍 تحليل اسم السيرفر: $SERVER_NAME"
+          
+          # 2. Check flags
+          
+          # Ngrok (_ng)
+          if [[ "$SERVER_NAME" == *"_ng"* ]]; then
+            echo "🚀 تم تفعيل Ngrok"
+            USE_NGROK="true"
+          fi
+
+          # Cloudflare (_cf)
+          if [[ "$SERVER_NAME" == *"_cf"* ]]; then
+            echo "☁️ تم تفعيل Cloudflare Tunnel"
+            USE_CLOUDFLARE="true"
+          fi
+          
+          # Playit (_pg)
+          if [[ "$SERVER_NAME" == *"_pg"* ]]; then
+            echo "🌐 تم تفعيل Playit.gg"
+            USE_PLAYIT="true"
+          fi
+          
+          # Default fallback: If no network selected, use Playit
+          if [[ "$USE_NGROK" == "false" && "$USE_CLOUDFLARE" == "false" && "$USE_PLAYIT" == "false" ]]; then
+             echo "⚠️ لم يتم تحديد شبكة، سيتم تفعيل Playit افتراضياً."
+             USE_PLAYIT="true"
+          fi
+          
+          # 3. Check for Custom Interval (_mXX)
+          if [[ "$SERVER_NAME" =~ _m([0-9]+) ]]; then
+            MINS="${BASH_REMATCH[1]}"
+            INTERVAL=$((MINS * 60))
+            echo "⏱️ تم تغيير وقت النسخ الاحتياطي إلى: $MINS دقيقة ($INTERVAL ثانية)"
+          fi
+          
+          # Export to Env
+          echo "USE_NGROK=$USE_NGROK" >> $GITHUB_ENV
+          echo "USE_CLOUDFLARE=$USE_CLOUDFLARE" >> $GITHUB_ENV
+          echo "USE_PLAYIT=$USE_PLAYIT" >> $GITHUB_ENV
+          echo "SYNC_INTERVAL=$INTERVAL" >> $GITHUB_ENV
+
+      - name: Setup Server (if needed)
+        run: |
+          cd server
+          
+          echo "🔍 التحقق من حالة السيرفر..."
+          
+          # إذا لم يكن هناك run.sh، يعني السيرفر جديد
+          if [ ! -f "run.sh" ]; then
+            echo "📦 سيرفر جديد - جاري التثبيت..."
+            
+            # قبول EULA
+            echo "eula=true" > eula.txt
+            
+            # إنشاء مجلد mods
+            mkdir -p mods
+            
+            # إنشاء server.properties
+            cat > server.properties << 'PROPS'
+          #Minecraft server properties
+          spawn-protection=0
+          max-tick-time=60000
+          query.port=25565
+          generator-settings={}
+          sync-chunk-writes=true
+          force-gamemode=false
+          allow-nether=true
+          enforce-whitelist=false
+          gamemode=survival
+          broadcast-console-to-ops=true
+          enable-query=false
+          player-idle-timeout=0
+          difficulty=easy
+          spawn-monsters=true
+          broadcast-rcon-to-ops=true
+          op-permission-level=4
+          pvp=true
+          entity-broadcast-range-percentage=100
+          level-type=default
+          hardcore=false
+          enable-status=true
+          enable-command-block=false
+          max-players=20
+          network-compression-threshold=256
+          max-world-size=29999984
+          server-port=25565
+          server-ip=
+          spawn-npcs=true
+          allow-flight=false
+          level-name=world
+          view-distance=10
+          spawn-animals=true
+          white-list=false
+          generate-structures=true
+          online-mode=false
+          max-build-height=256
+          motd=Minecraft Server on GitHub Actions
+          enable-rcon=false
+          PROPS
+            
+          else
+             echo "✅ تم تحميل السيرفر من Mega!"
+             
+             # 🛠️ إصلاح المشاكل الشائعة عند الاستئناف
+             echo "🔧 فحص الملفات..."
+             
+             # 1. حذف ملف القفل
+             rm -f world/session.lock
+             
+             # 2. التأكد من صلاحيات ملف التشغيل وتصحيح الرامات
+             # البحث عن بدائل لـ run.sh (لأن المودباكات بتسميه start.sh ساعات)
+             if [ ! -f "run.sh" ]; then
+                for script in start.sh ServerStart.sh LaunchServer.sh run-server.sh; do
+                    if [ -f "$script" ]; then
+                        echo "⚠️ تم العثور على $script - جاري إعادة تسميته لـ run.sh"
+                        mv "$script" run.sh
+                        break
+                    fi
+                done
+             fi
+
+             if [ -f "run.sh" ]; then
+                chmod +x run.sh
+                # إصلاح الرامات لو الملف جاي من Mega بإعدادات قديمة
+                sed -i 's/-Xmx[0-9]*G/-Xmx12G/g' run.sh
+                sed -i 's/-Xms[0-9]*G/-Xms12G/g' run.sh
+             fi
+             
+             # 3. التأكد من ملف الرامات
+             echo "-Xmx12G" > user_jvm_args.txt
+             echo "-Xms12G" >> user_jvm_args.txt
+          fi
+          
+          # 🔄 الإصلاح الديناميكي الذكي (Dynamic Library Repair)
+          # الهدف: معرفة إصدار Forge بتاع المودباك وتثبيته هو هو بالظبط عشان نصلح الملفات الناقصة
+          
+          # 1. البحث عن فولدر Forge المتثبت
+          FORGE_DIR=$(find libraries/net/minecraftforge/forge -maxdepth 1 -type d -name "1.20.1-*" | head -n 1)
+          
+          if [ -z "$FORGE_DIR" ]; then
+             echo "⚠️ لم يتم العثور على أي ملفات Forge. جاري تثبيت الإصدار الافتراضي (47.3.0)..."
+             FORGE_VERSION="1.20.1-47.3.0"
+          else
+             # 2. استخراج رقم الإصدار من اسم الفولدر
+             FORGE_VERSION=$(basename "$FORGE_DIR")
+             echo "✅ تم اكتشاف إصدار Forge المطلوب: $FORGE_VERSION"
+          fi
+          
+          # 3. تحميل وتثبيت النسخة المتطابقة تماماً لإصلاح الـ Libraries
+          echo "🔧 جاري تحميل وتثبيت Installer لنسخة: $FORGE_VERSION ..."
+          wget -q "https://maven.minecraftforge.net/net/minecraftforge/forge/${FORGE_VERSION}/forge-${FORGE_VERSION}-installer.jar" -O forge-installer.jar
+          
+          # التثبيت
+          java -jar forge-installer.jar --installServer
+          
+          # 4. إصلاحات ما بعد التثبيت
+          if [ -f "run.sh" ]; then
+             chmod +x run.sh
+             sed -i 's/-Xmx[0-9]*G/-Xmx12G/g' run.sh
+             sed -i 's/-Xms[0-9]*G/-Xms12G/g' run.sh
+          fi
+          
+          # تأكيد إعدادات الرامات (12GB - Public Runner)
+          echo "🔧 تحديث إعدادات الرامات..."
+          echo "-Xmx12G" > user_jvm_args.txt
+          echo "-Xms12G" >> user_jvm_args.txt
+          
+          # تأكيد قبول EULA
+          echo "eula=true" > eula.txt
+      
+      - name: 🌐 Setup playit.gg (Optional)
+        if: env.USE_PLAYIT == 'true'
+        run: |
+          echo "🌐 إعداد playit.gg..."
+          curl -SsL https://playit-cloud.github.io/ppa/key.gpg | gpg --dearmor | sudo tee /etc/apt/trusted.gpg.d/playit.gpg >/dev/null
+          echo "deb [signed-by=/etc/apt/trusted.gpg.d/playit.gpg] https://playit-cloud.github.io/ppa/data ./" | sudo tee /etc/apt/sources.list.d/playit-cloud.list
+          sudo apt update
+          sudo apt install playit -y
+          echo "✅ تم تثبيت playit.gg"
+          
+          # Start in background
+          cd server
+          nohup playit > playit.log 2>&1 &
+          echo "✅ جاري تشغيل playit في الخلفية"
+          
+          echo "⏳ انتظار رابط التفعيل (10 ثواني)..."
+          sleep 10
+          
+          echo "========================================="
+          echo "🔗 رابط تفعيل playit.gg:"
+          grep -o 'https://playit.gg/claim/.*' playit.log || cat playit.log
+          echo "========================================="
+
+      - name: 🚀 Setup ngrok (Optional)
+        if: env.USE_NGROK == 'true'
+        run: |
+          cd server
+          echo "📥 تنزيل ngrok..."
+          wget -q https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-amd64.tgz
+          tar -xzf ngrok-v3-stable-linux-amd64.tgz
+          chmod +x ngrok
+          
+          echo "🔑 تفعيل التوكن..."
+          # Hardcoded Token as requested
+          ./ngrok config add-authtoken 35AOdKAlenxQzvzq8HLpuExYQBL_2wxtVfzEK9r4vcBBUwkTj
+          
+          echo "🌐 تشغيل التانل..."
+          nohup ./ngrok tcp 25565 --log=stdout > ngrok.log 2>&1 &
+          
+          sleep 5
+          echo "========================================="
+          echo "🔗 رابط السيرفر (ngrok):"
+          curl -s http://localhost:4040/api/tunnels | jq -r '.tunnels[0].public_url' || echo "Error getting url"
+          echo "========================================="
+      
+      - name: ☁️ Setup Cloudflare Tunnel (Optional)
+        if: env.USE_CLOUDFLARE == 'true'
+        run: |
+          cd server
+          echo "📥 تنزيل Cloudflare Tunnel..."
+          wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O cloudflared
+          chmod +x cloudflared
+          
+          echo "🌐 تشغيل التانل..."
+          # حذف السجل القديم لتجنب التداخل
+          rm -f cloudflare.log
+          
+          # Start Quick Tunnel
+          nohup ./cloudflared tunnel --url tcp://localhost:25565 --logfile cloudflare.log > /dev/null 2>&1 &
+          
+          echo "⏳ انتظار رابط Cloudflare (20 ثانية)..."
+          sleep 20
+          
+          echo "========================================="
+          echo "🔗 رابط السيرفر (Cloudflare):"
+          
+          # استخراج الرابط بشكل دقيق (تجاهل الرموز الغريبة)
+          URL=$(grep -o 'https://[-a-zA-Z0-9]*\.trycloudflare\.com' cloudflare.log | head -n 1)
+          
+          if [ -z "$URL" ]; then
+             echo "⚠️ لم يتم العثور على الرابط تلقائياً. عرض السجل كامل:"
+             cat cloudflare.log
+          else
+             echo "$URL"
+          fi
+          echo "========================================="
+
+      - name: Run Server with Auto-Sync
+        run: |
+          cd server
+          
+          echo "🚀 بدء السيرفر..."
+          echo "======================================"
+          echo "📝 السيرفر: $SERVER_NAME"
+          echo "⏰ وقت البدء: $(date)"
+          echo "🔄 Sync كل 15 دقيقة"
+          echo "======================================"
+          
+          # التانل يعمل في الخلفية بالفعل (من الخطوة السابقة)
+          echo "✅ التأكد من عمل التانل..."
+          
+          echo ""
+          echo "🌍 للحصول على IP:"
+          echo "https://playit.gg/account/agents"
+          echo "======================================"
+          
+          # دالة Sync مع Mega
+          sync_to_mega() {
+            echo "💾 مزامنة مع Mega... $(date)"
+            
+            # إنشاء مجلد mods لو مش موجود
+            mkdir -p mods
+            touch mods/.gitkeep
+            
+            rclone sync . "mega:minecraft-servers/$SERVER_NAME" \
+              --exclude="libraries/**" \
+              --exclude="logs/**" \
+              --exclude="crash-reports/**" \
+              --exclude="*.jar.cache" \
+              --exclude="forge-installer.jar" \
+              --progress
+            echo "✅ تم الحفظ"
+          }
+          
+          # تشغيل السيرفر
+          if [ -f "run.sh" ]; then
+            bash run.sh --nogui &
+            SERVER_PID=$!
+          else
+            echo "❌ لم يتم العثور على run.sh"
+            exit 1
+          fi
+          
+          echo "⏳ انتظار بدء السيرفر..."
+          sleep 120
+          
+          # أول sync
+          sync_to_mega
+          
+          # Sync Interval comes from ENV now
+          echo "🔄 نظام النسخ الاحتياطي يعمل كل $SYNC_INTERVAL ثانية"
+          ELAPSED=0
+          
+          while kill -0 $SERVER_PID 2>/dev/null; do
+            sleep 60
+            ELAPSED=$((ELAPSED + 60))
+            
+            # استخدام Modulo للوقت
+            if [ $((ELAPSED % SYNC_INTERVAL)) -eq 0 ]; then
+                sync_to_mega
+              fi
+            done
+            
+            # لو اللوب خلص، يبقى السيرفر قفل
+            echo "❌ السيرفر توقف عن العمل!"
+            if [ -f "logs/latest.log" ]; then
+              echo "📝 عرض آخر Log:"
+              echo "==================================================="
+              tail -n 100 logs/latest.log
+              echo "==================================================="
+            fi
+            
+            # حفظ أخير
+            sync_to_mega
+          
+          echo "======================================"
+          echo "⏰ وقت الإيقاف: $(date)"
+          echo "✅ تم حفظ كل شيء"
+          echo "======================================"

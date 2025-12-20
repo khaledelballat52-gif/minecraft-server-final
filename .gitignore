@@ -1,0 +1,14 @@
+*.log
+*.exe
+*.jar
+server/
+world/
+logs/
+crash-reports/
+*.rar
+*.zip
+*.7z
+.DS_Store
+ngrok
+cloudflared
+playit
