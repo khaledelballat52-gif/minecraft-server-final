@@ -9,6 +9,7 @@ on:
         default: 'forge-1.20.1'
         type: choice
         options:
+          - neoforge-1.21.1
           - forge-1.20.1
           - fabric-1.16.5
           - vanilla-1.19.4
@@ -259,9 +260,17 @@ jobs:
               FORGE_DIR=$(find libraries/net/minecraftforge/forge -maxdepth 1 -type d -name "1.20.1-*" | head -n 1)
               
               if [ -z "$FORGE_DIR" ]; then
-                 echo "⚠️ لم يتم العثور على أي ملفات Forge. جاري تثبيت الإصدار الافتراضي (47.3.0)..."
-                 FORGE_VERSION="1.20.1-47.3.0"
-                 INSTALL_FORGE="true"
+                 if [[ "$SERVER_NAME" == *"neoforge"* ]]; then
+                     echo "⚠️ لم يتم العثور على ملفات. جاري تثبيت NeoForge 1.21.1 ..."
+                     # رابط مباشر لآخر نسخة مستقرة 21.1.42
+                     wget -q "https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.42/neoforge-21.1.42-installer.jar" -O forge-installer.jar
+                     java -jar forge-installer.jar --installServer
+                     # NeoForge generates run.bat/sh
+                 else
+                     echo "⚠️ لم يتم العثور على أي ملفات Forge. جاري تثبيت الإصدار الافتراضي (47.3.0)..."
+                     FORGE_VERSION="1.20.1-47.3.0"
+                     INSTALL_FORGE="true"
+                 fi
               else
                  # استخراج رقم الإصدار
                  FORGE_VERSION=$(basename "$FORGE_DIR")
