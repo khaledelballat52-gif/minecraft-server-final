@@ -3,6 +3,14 @@ chcp 65001 >nul
 title Cloudflare Tunnel Connector
 cls
 
+:: Check for Administrator privileges
+net session >nul 2>&1
+if %errorLevel% neq 0 (
+    echo [INFO] Requesting Administrator privileges...
+    powershell -Command "Start-Process '%~dpnx0' -Verb RunAs"
+    exit /b
+)
+
 echo ===================================================
 echo      Cloudflare Tunnel Connector for Minecraft
 echo ===================================================
