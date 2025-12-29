@@ -26,11 +26,11 @@ jobs:
     timeout-minutes: 360  # 6 ساعات
     
     steps:
-      - name: Set up Java 17
+      - name: Set up Java 21
         uses: actions/setup-java@v3
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
       
       - name: Install Dependencies
         run: |
@@ -239,33 +239,51 @@ jobs:
              echo "-Xms12G" >> user_jvm_args.txt
           fi
           
-          # 🔄 الإصلاح الديناميكي الذكي (Dynamic Library Repair)
-          # الهدف: معرفة إصدار Forge بتاع المودباك وتثبيته هو هو بالظبط عشان نصلح الملفات الناقصة
+          # 🔄 الإصلاح الديناميكي الذكي (Dynamic Library Repair) - محدث لـ NeoForge
+          # الهدف: معرفة نوع السيرفر (Forge vs NeoForge) وتثبيت الملفات الناقصة فقط
           
-          # 1. البحث عن فولدر Forge المتثبت
-          FORGE_DIR=$(find libraries/net/minecraftforge/forge -maxdepth 1 -type d -name "1.20.1-*" | head -n 1)
+          echo "🔍 تحليل نوع السيرفر..."
           
-          if [ -z "$FORGE_DIR" ]; then
-             echo "⚠️ لم يتم العثور على أي ملفات Forge. جاري تثبيت الإصدار الافتراضي (47.3.0)..."
-             FORGE_VERSION="1.20.1-47.3.0"
+          # 1. فحص NeoForge (الأولوية للجديد)
+          NEOFORGE_DIR=$(find libraries/net/neoforged/neoforge -maxdepth 1 -type d -name "21.*" -o -name "20.6*" | head -n 1)
+          
+          if [ -n "$NEOFORGE_DIR" ]; then
+             echo "✅ تم اكتشاف NeoForge! (الإصدار الحديث)"
+             echo "⚠️ سيتم تخطي إصلاح Forge 1.20.1 لتجنب المشاكل."
+             
+             # NeoForge بيحتاج args.txt أو تشغيل run.bat المحول لـ sh
+             # عادة run.sh بيتكفل بكل حاجة مع Java 21
+             
           else
-             # 2. استخراج رقم الإصدار من اسم الفولدر
-             FORGE_VERSION=$(basename "$FORGE_DIR")
-             echo "✅ تم اكتشاف إصدار Forge المطلوب: $FORGE_VERSION"
-          fi
-          
-          # 3. تحميل وتثبيت النسخة المتطابقة تماماً لإصلاح الـ Libraries
-          echo "🔧 جاري تحميل وتثبيت Installer لنسخة: $FORGE_VERSION ..."
-          wget -q "https://maven.minecraftforge.net/net/minecraftforge/forge/${FORGE_VERSION}/forge-${FORGE_VERSION}-installer.jar" -O forge-installer.jar
-          
-          # التثبيت
-          java -jar forge-installer.jar --installServer
-          
-          # 4. إصلاحات ما بعد التثبيت
-          if [ -f "run.sh" ]; then
-             chmod +x run.sh
-             sed -i 's/-Xmx[0-9]*G/-Xmx12G/g' run.sh
-             sed -i 's/-Xms[0-9]*G/-Xms12G/g' run.sh
+             # 2. فحص Forge العادي (لو مفيش NeoForge)
+              FORGE_DIR=$(find libraries/net/minecraftforge/forge -maxdepth 1 -type d -name "1.20.1-*" | head -n 1)
+              
+              if [ -z "$FORGE_DIR" ]; then
+                 echo "⚠️ لم يتم العثور على أي ملفات Forge. جاري تثبيت الإصدار الافتراضي (47.3.0)..."
+                 FORGE_VERSION="1.20.1-47.3.0"
+                 INSTALL_FORGE="true"
+              else
+                 # استخراج رقم الإصدار
+                 FORGE_VERSION=$(basename "$FORGE_DIR")
+                 echo "✅ تم اكتشاف إصدار Forge المطلوب: $FORGE_VERSION"
+                 INSTALL_FORGE="true"
+              fi
+              
+              if [ "$INSTALL_FORGE" == "true" ]; then
+                 # 3. تحميل وتثبيت النسخة المتطابقة (فقط لـ Forge القديم)
+                 echo "🔧 جاري تحميل وتثبيت Installer لنسخة: $FORGE_VERSION ..."
+                 wget -q "https://maven.minecraftforge.net/net/minecraftforge/forge/${FORGE_VERSION}/forge-${FORGE_VERSION}-installer.jar" -O forge-installer.jar
+                 
+                 # التثبيت
+                 java -jar forge-installer.jar --installServer
+                 
+                 # 4. إصلاحات ما بعد التثبيت
+                 if [ -f "run.sh" ]; then
+                    chmod +x run.sh
+                    sed -i 's/-Xmx[0-9]*G/-Xmx12G/g' run.sh
+                    sed -i 's/-Xms[0-9]*G/-Xms12G/g' run.sh
+                 fi
+              fi
           fi
           
           # تأكيد إعدادات الرامات (12GB - Public Runner)
