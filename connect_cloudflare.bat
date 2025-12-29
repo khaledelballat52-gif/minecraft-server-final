@@ -11,6 +11,8 @@ if %errorLevel% neq 0 (
     exit /b
 )
 
+title Cloudflare Tunnel Connector (ADMINISTRATOR)
+echo [OK] Running as Administrator.
 echo ===================================================
 echo      Cloudflare Tunnel Connector for Minecraft
 echo ===================================================
