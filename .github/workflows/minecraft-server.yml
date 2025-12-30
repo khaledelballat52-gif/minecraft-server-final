@@ -33,6 +33,16 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
       
+      - name: Create Swap Space (12GB)
+        run: |
+          echo "💾 إنشاء مساحة Swap (12GB)..."
+          sudo fallocate -l 12G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          echo "✅ تم تفعيل الـ Swap"
+          free -h
+      
       - name: Install Dependencies
         run: |
           echo "📦 تثبيت الأدوات..."
